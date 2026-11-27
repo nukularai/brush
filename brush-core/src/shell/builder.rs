@@ -155,6 +155,9 @@ pub struct CreateOptions<SE: extensions::ShellExtensions = extensions::DefaultSh
     /// Launches the processes the shell runs.
     #[builder(default)]
     pub process_launcher: SE::ProcessLauncher,
+    /// Opens paths the shell accesses.
+    #[builder(default)]
+    pub filesystem: SE::Filesystem,
     /// Starts the tasks the shell runs concurrently with itself.
     #[builder(default)]
     pub task_spawner: SE::TaskSpawner,
@@ -252,6 +255,7 @@ impl<SE: extensions::ShellExtensions> Default for Shell<SE> {
         Self {
             error_formatter: SE::ErrorFormatter::default(),
             process_launcher: SE::ProcessLauncher::default(),
+            filesystem: SE::Filesystem::default(),
             task_spawner: SE::TaskSpawner::default(),
             builtin_states: builtins::BuiltinStates::default(),
             traps: traps::TrapHandlerConfig::default(),

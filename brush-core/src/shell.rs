@@ -64,6 +64,9 @@ pub struct Shell<SE: extensions::ShellExtensions = extensions::DefaultShellExten
     /// Injected process launcher.
     #[cfg_attr(feature = "serde", serde(skip, default = "default_process_launcher"))]
     process_launcher: SE::ProcessLauncher,
+    /// Injected filesystem.
+    #[cfg_attr(feature = "serde", serde(skip, default = "default_filesystem"))]
+    filesystem: SE::Filesystem,
 
     /// Injected task spawner.
     #[cfg_attr(feature = "serde", serde(skip, default = "default_task_spawner"))]
@@ -168,6 +171,7 @@ impl<SE: extensions::ShellExtensions> Clone for Shell<SE> {
         Self {
             error_formatter: self.error_formatter.clone(),
             process_launcher: self.process_launcher.clone(),
+            filesystem: self.filesystem.clone(),
             task_spawner: self.task_spawner.clone(),
             builtin_states: self.builtin_states.clone(),
             traps: self.traps.clone(),
@@ -238,6 +242,7 @@ impl<SE: extensions::ShellExtensions> Shell<SE> {
         let mut shell = Self {
             error_formatter: options.error_formatter,
             process_launcher: options.process_launcher,
+            filesystem: options.filesystem,
             task_spawner: options.task_spawner,
             builtin_states: builtins::BuiltinStates::default(),
             open_files: openfiles::OpenFiles::new(),
@@ -393,6 +398,11 @@ impl<SE: extensions::ShellExtensions> Shell<SE> {
     /// Returns the launcher that starts the processes the shell runs.
     pub const fn process_launcher(&self) -> &SE::ProcessLauncher {
         &self.process_launcher
+    }
+
+    /// Returns the filesystem used to open paths the shell accesses.
+    pub const fn filesystem(&self) -> &SE::Filesystem {
+        &self.filesystem
     }
 
     /// Returns the spawner that starts the tasks the shell runs concurrently with
@@ -635,6 +645,11 @@ fn default_error_formatter<EF: extensions::ErrorFormatter>() -> EF {
 #[cfg(feature = "serde")]
 fn default_process_launcher<PL: extensions::ProcessLauncher>() -> PL {
     PL::default()
+}
+
+#[cfg(feature = "serde")]
+fn default_filesystem<FS: extensions::Filesystem>() -> FS {
+    FS::default()
 }
 
 #[cfg(feature = "serde")]

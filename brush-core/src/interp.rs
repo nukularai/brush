@@ -1783,13 +1783,20 @@ pub(crate) async fn setup_redirect(
                         return Err(error::ErrorKind::InvalidRedirection.into());
                     }
 
-                    let expanded_file_path: PathBuf =
-                        shell.absolute_path(Path::new(expanded_fields.remove(0).as_str()));
+                    let expanded_file_path = PathBuf::from(expanded_fields.remove(0));
 
                     let default_fd_if_unspecified = get_default_fd_for_redirect_kind(kind);
+                    let mut intent = extensions::OpenIntent {
+                        read: false,
+                        write: false,
+                        append: false,
+                        truncate: false,
+                        create: false,
+                    };
                     match kind {
                         ast::IoFileRedirectKind::Read => {
                             options.read(true);
+                            intent.read = true;
                         }
                         ast::IoFileRedirectKind::Write => {
                             if shell
@@ -1798,7 +1805,7 @@ pub(crate) async fn setup_redirect(
                             {
                                 // First check to see if the path points to an existing regular
                                 // file.
-                                if !expanded_file_path.is_file() {
+                                if !shell.absolute_path(&expanded_file_path).is_file() {
                                     options.create(true);
                                 } else {
                                     options.create_new(true);
@@ -1808,35 +1815,50 @@ pub(crate) async fn setup_redirect(
                                 options.create(true);
                                 options.write(true);
                                 options.truncate(true);
+                                intent.truncate = true;
                             }
+                            intent.create = true;
+                            intent.write = true;
                         }
                         ast::IoFileRedirectKind::Append => {
                             options.create(true);
                             options.append(true);
+                            intent.create = true;
+                            intent.append = true;
+                            intent.write = true;
                         }
                         ast::IoFileRedirectKind::ReadAndWrite => {
                             options.create(true);
                             options.read(true);
                             options.write(true);
+                            intent.create = true;
+                            intent.read = true;
+                            intent.write = true;
                         }
                         ast::IoFileRedirectKind::Clobber => {
                             options.create(true);
                             options.write(true);
                             options.truncate(true);
+                            intent.create = true;
+                            intent.write = true;
+                            intent.truncate = true;
                         }
                         ast::IoFileRedirectKind::DuplicateInput => {
                             options.read(true);
+                            intent.read = true;
                         }
                         ast::IoFileRedirectKind::DuplicateOutput => {
                             options.create(true);
                             options.write(true);
+                            intent.create = true;
+                            intent.write = true;
                         }
                     }
 
                     let fd_num = specified_fd_num.unwrap_or(default_fd_if_unspecified);
 
                     let opened_file = shell
-                        .open_file(&options, &expanded_file_path, params)
+                        .open_file(&options, &expanded_file_path, intent, params)
                         .map_err(|err| {
                             error::ErrorKind::RedirectionFailure(
                                 expanded_file_path.to_string_lossy().to_string(),
@@ -1995,7 +2017,8 @@ fn setup_redirect_output_and_error_to(
     file_path: &str,
     append: bool,
 ) -> Result<(), error::Error> {
-    let abs_file_path: PathBuf = shell.absolute_path(Path::new(file_path));
+    let file_path = Path::new(file_path);
+    let abs_file_path: PathBuf = shell.absolute_path(file_path);
 
     let mut file_options = std::fs::File::options();
     file_options
@@ -2005,7 +2028,18 @@ fn setup_redirect_output_and_error_to(
         .append(append);
 
     let stdout_file = shell
-        .open_file(&file_options, &abs_file_path, params)
+        .open_file(
+            &file_options,
+            file_path,
+            extensions::OpenIntent {
+                read: false,
+                write: true,
+                append,
+                truncate: !append,
+                create: true,
+            },
+            params,
+        )
         .map_err(|err| {
             error::ErrorKind::RedirectionFailure(
                 abs_file_path.to_string_lossy().to_string(),

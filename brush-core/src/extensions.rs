@@ -7,6 +7,43 @@ use crate::{
     tasks::TaskHandle,
 };
 
+/// The filesystem used to open files the shell accesses.
+pub trait Filesystem: Clone + Default + Send + Sync + 'static {
+    /// Opens a path, or returns `None` to let the shell open it natively.
+    ///
+    /// The path is the one supplied to the shell, before it is resolved against
+    /// the shell's working directory.
+    fn open(
+        &self,
+        path: &std::path::Path,
+        intent: OpenIntent,
+    ) -> Option<std::io::Result<crate::openfiles::OpenFile>> {
+        let _ = (path, intent);
+        None
+    }
+}
+
+/// The access requested when the shell opens a path.
+#[derive(Clone, Copy, Debug)]
+pub struct OpenIntent {
+    /// Whether the shell needs to read from the opened path.
+    pub read: bool,
+    /// Whether the shell needs to write to the opened path.
+    pub write: bool,
+    /// Whether writes should be appended.
+    pub append: bool,
+    /// Whether the opened path should be truncated.
+    pub truncate: bool,
+    /// Whether the opened path may be created.
+    pub create: bool,
+}
+
+/// The default filesystem implementation, which opens paths natively.
+#[derive(Clone, Default)]
+pub struct DefaultFilesystem;
+
+impl Filesystem for DefaultFilesystem {}
+
 /// Trait for static shell extensions. Collects all associated types needed to
 /// instantiate a shell into a single containing struct.
 pub trait ShellExtensions: Clone + Default + Send + Sync + 'static {
@@ -16,6 +53,8 @@ pub trait ShellExtensions: Clone + Default + Send + Sync + 'static {
     type ProcessLauncher: ProcessLauncher;
     /// Type of the task spawner implementation.
     type TaskSpawner: TaskSpawner;
+    /// Type of the filesystem implementation.
+    type Filesystem: Filesystem;
 }
 
 /// Shell extensions implementation constructed from component types.
@@ -24,16 +63,18 @@ pub struct ShellExtensionsImpl<
     EF: ErrorFormatter = DefaultErrorFormatter,
     PL: ProcessLauncher = DefaultProcessLauncher,
     TS: TaskSpawner = DefaultTaskSpawner,
+    FS: Filesystem = DefaultFilesystem,
 > {
-    _marker: std::marker::PhantomData<(EF, PL, TS)>,
+    _marker: std::marker::PhantomData<(EF, PL, TS, FS)>,
 }
 
-impl<EF: ErrorFormatter, PL: ProcessLauncher, TS: TaskSpawner> ShellExtensions
-    for ShellExtensionsImpl<EF, PL, TS>
+impl<EF: ErrorFormatter, PL: ProcessLauncher, TS: TaskSpawner, FS: Filesystem> ShellExtensions
+    for ShellExtensionsImpl<EF, PL, TS, FS>
 {
     type ErrorFormatter = EF;
     type ProcessLauncher = PL;
     type TaskSpawner = TS;
+    type Filesystem = FS;
 }
 
 /// Default shell extensions implementation.

@@ -7,7 +7,7 @@ use normalize_path::NormalizePath as _;
 use crate::{
     ExecutionParameters, ShellFd,
     env::{EnvironmentLookup, EnvironmentScope},
-    error, openfiles, pathsearch,
+    error, extensions::Filesystem as _, openfiles, pathsearch,
     sys::users,
     variables,
 };
@@ -233,13 +233,19 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
     ///
     /// * `options` - The options to use opening the file.
     /// * `path` - The path to the file to open; may be relative to the shell's working directory.
+    /// * `intent` - The requested access to the path.
     /// * `params` - Execution parameters.
     pub(crate) fn open_file(
         &self,
         options: &std::fs::OpenOptions,
         path: impl AsRef<Path>,
+        intent: crate::extensions::OpenIntent,
         params: &ExecutionParameters,
     ) -> Result<openfiles::OpenFile, std::io::Error> {
+        if let Some(result) = self.filesystem.open(path.as_ref(), intent) {
+            return result;
+        }
+
         // Give platform-specific code a chance to handle special files
         // (e.g. /dev/null on Windows, which needs to open NUL instead).
         // This is checked before absolute_path so that paths like /dev/null
