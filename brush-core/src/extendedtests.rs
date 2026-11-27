@@ -84,6 +84,10 @@ pub(crate) fn apply_unary_predicate_to_str(
     shell: &Shell<impl extensions::ShellExtensions>,
     params: &ExecutionParameters,
 ) -> Result<bool, error::Error> {
+    if let Some(result) = apply_unary_predicate_with_filesystem(op, operand, shell) {
+        return Ok(result);
+    }
+
     match op {
         ast::UnaryPredicate::StringHasNonZeroLength => Ok(!operand.is_empty()),
         ast::UnaryPredicate::StringHasZeroLength => Ok(operand.is_empty()),
@@ -200,6 +204,79 @@ pub(crate) fn apply_unary_predicate_to_str(
             None => Ok(false),
         },
     }
+}
+
+/// Applies a unary file predicate to a path that the shell's filesystem describes.
+/// Returns `None` for predicates that don't test a path, and for paths the
+/// filesystem leaves to native inspection.
+fn apply_unary_predicate_with_filesystem(
+    op: &ast::UnaryPredicate,
+    operand: &str,
+    shell: &Shell<impl extensions::ShellExtensions>,
+) -> Option<bool> {
+    use ast::UnaryPredicate as P;
+    use extensions::{Filesystem as _, PathKind};
+
+    let follow_symlinks = match op {
+        P::FileExistsAndIsSymlink => false,
+        P::FileExists
+        | P::FileExistsAndIsBlockSpecialFile
+        | P::FileExistsAndIsCharSpecialFile
+        | P::FileExistsAndIsDir
+        | P::FileExistsAndIsRegularFile
+        | P::FileExistsAndIsSetgid
+        | P::FileExistsAndHasStickyBit
+        | P::FileExistsAndIsFifo
+        | P::FileExistsAndIsReadable
+        | P::FileExistsAndIsNotZeroLength
+        | P::FileExistsAndIsSetuid
+        | P::FileExistsAndIsWritable
+        | P::FileExistsAndIsExecutable
+        | P::FileExistsAndOwnedByEffectiveGroupId
+        | P::FileExistsAndModifiedSinceLastRead
+        | P::FileExistsAndOwnedByEffectiveUserId
+        | P::FileExistsAndIsSocket => true,
+        P::StringHasNonZeroLength
+        | P::StringHasZeroLength
+        | P::FdIsOpenTerminal
+        | P::ShellOptionEnabled
+        | P::ShellVariableIsSetAndAssigned
+        | P::ShellVariableIsSetAndNameRef => return None,
+    };
+
+    let Ok(info) = shell
+        .filesystem()
+        .metadata(Path::new(operand), follow_symlinks)?
+    else {
+        return Some(false);
+    };
+
+    // The filesystem describes no device numbers, permission bits, owners, or
+    // timestamps, so the predicates about them hold for none of its paths.
+    Some(match op {
+        P::FileExists => true,
+        P::FileExistsAndIsRegularFile => info.kind == PathKind::File,
+        P::FileExistsAndIsDir => info.kind == PathKind::Directory,
+        P::FileExistsAndIsSymlink => info.kind == PathKind::Symlink,
+        P::FileExistsAndIsNotZeroLength => info.len > 0,
+        P::FileExistsAndIsReadable => info.readable,
+        P::FileExistsAndIsWritable => info.writable,
+        P::FileExistsAndIsExecutable => info.executable,
+        _ => false,
+    })
+}
+
+/// Returns whether the shell's filesystem describes any of the given paths, rather
+/// than leaving them to native inspection.
+fn filesystem_describes_any(
+    shell: &Shell<impl extensions::ShellExtensions>,
+    paths: [&str; 2],
+) -> bool {
+    use extensions::Filesystem as _;
+
+    paths
+        .into_iter()
+        .any(|path| shell.filesystem().metadata(Path::new(path), true).is_some())
 }
 
 #[expect(clippy::too_many_lines)]
@@ -578,6 +655,11 @@ fn left_file_is_older_or_does_not_exist_when_right_does(
     left: impl AsRef<str>,
     right: impl AsRef<str>,
 ) -> Result<bool, error::Error> {
+    // The filesystem describes no timestamps to compare.
+    if filesystem_describes_any(shell, [left.as_ref(), right.as_ref()]) {
+        return Ok(false);
+    }
+
     let (l_path, r_path) = (
         shell.absolute_path(Path::new(left.as_ref())),
         shell.absolute_path(Path::new(right.as_ref())),
@@ -595,6 +677,10 @@ fn left_file_is_newer_or_exists_when_right_does_not(
     left: impl AsRef<str>,
     right: impl AsRef<str>,
 ) -> Result<bool, error::Error> {
+    if filesystem_describes_any(shell, [left.as_ref(), right.as_ref()]) {
+        return Ok(false);
+    }
+
     let (l_path, r_path) = (
         shell.absolute_path(Path::new(left.as_ref())),
         shell.absolute_path(Path::new(right.as_ref())),
@@ -612,6 +698,11 @@ fn files_refer_to_same_device_and_inode_numbers(
     left: impl AsRef<str>,
     right: impl AsRef<str>,
 ) -> Result<bool, error::Error> {
+    // The filesystem describes no device or inode numbers to compare.
+    if filesystem_describes_any(shell, [left.as_ref(), right.as_ref()]) {
+        return Ok(false);
+    }
+
     let (l_path, r_path) = (
         shell.absolute_path(Path::new(left.as_ref())),
         shell.absolute_path(Path::new(right.as_ref())),

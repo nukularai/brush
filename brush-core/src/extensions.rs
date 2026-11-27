@@ -7,12 +7,19 @@ use crate::{
     tasks::TaskHandle,
 };
 
-/// The filesystem used to open files the shell accesses.
+/// The filesystem used to open and inspect the paths the shell accesses.
+///
+/// Every method may decline a path by returning `None`, which lets the shell
+/// handle it natively; the default implementation declines every path. Paths are
+/// the ones supplied to the shell, as written, before they are resolved against
+/// the shell's working directory.
 pub trait Filesystem: Clone + Default + Send + Sync + 'static {
     /// Opens a path, or returns `None` to let the shell open it natively.
     ///
-    /// The path is the one supplied to the shell, before it is resolved against
-    /// the shell's working directory.
+    /// # Arguments
+    ///
+    /// * `path` - The path to open, as supplied to the shell.
+    /// * `intent` - The access the shell requests.
     fn open(
         &self,
         path: &std::path::Path,
@@ -21,10 +28,45 @@ pub trait Filesystem: Clone + Default + Send + Sync + 'static {
         let _ = (path, intent);
         None
     }
+
+    /// Describes a path, or returns `None` to let the shell inspect it natively.
+    ///
+    /// The shell consults this for file tests (e.g., `test -f`) and to check
+    /// that the literal parts of a pathname-expansion pattern exist. An error of
+    /// kind [`std::io::ErrorKind::NotFound`] reports that the path doesn't exist.
+    ///
+    /// # Arguments
+    ///
+    /// * `path` - The path to describe, as supplied to the shell.
+    /// * `follow_symlinks` - Whether a symbolic link should be described by
+    ///   its target rather than as a link.
+    fn metadata(
+        &self,
+        path: &std::path::Path,
+        follow_symlinks: bool,
+    ) -> Option<std::io::Result<PathInfo>> {
+        let _ = (path, follow_symlinks);
+        None
+    }
+
+    /// Lists a directory, or returns `None` to let the shell read it natively.
+    ///
+    /// The shell consults this during pathname expansion, with the directory as
+    /// written in the pattern (e.g., `job://` for `job://*/log`). The entries
+    /// may be in any order; the shell sorts the ones that match.
+    ///
+    /// # Arguments
+    ///
+    /// * `path` - The directory to list, as supplied to the shell.
+    fn read_dir(&self, path: &std::path::Path) -> Option<std::io::Result<Vec<DirEntryInfo>>> {
+        let _ = path;
+        None
+    }
 }
 
 /// The access requested when the shell opens a path.
 #[derive(Clone, Copy, Debug)]
+#[non_exhaustive]
 pub struct OpenIntent {
     /// Whether the shell needs to read from the opened path.
     pub read: bool,
@@ -36,9 +78,116 @@ pub struct OpenIntent {
     pub truncate: bool,
     /// Whether the opened path may be created.
     pub create: bool,
+    /// Whether opening must fail if the path exists (noclobber).
+    pub create_new: bool,
 }
 
-/// The default filesystem implementation, which opens paths natively.
+impl OpenIntent {
+    /// Returns an intent to only read from the opened path.
+    pub const fn read_only() -> Self {
+        Self {
+            read: true,
+            ..Self::none()
+        }
+    }
+
+    /// Returns an intent requesting no access, for the shell to add to.
+    pub(crate) const fn none() -> Self {
+        Self {
+            read: false,
+            write: false,
+            append: false,
+            truncate: false,
+            create: false,
+            create_new: false,
+        }
+    }
+}
+
+/// The kind of filesystem object a path names.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum PathKind {
+    /// A regular file.
+    File,
+    /// A directory.
+    Directory,
+    /// A symbolic link.
+    Symlink,
+    /// Any other kind of object (e.g., a device, a pipe, or a socket).
+    Other,
+}
+
+/// A description of a path, as a [`Filesystem`] reports it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct PathInfo {
+    /// The kind of object the path names.
+    pub kind: PathKind,
+    /// The object's size, in bytes.
+    pub len: u64,
+    /// Whether the shell's user may read the object.
+    pub readable: bool,
+    /// Whether the shell's user may write the object.
+    pub writable: bool,
+    /// Whether the shell's user may execute the object (or search it, for a
+    /// directory).
+    pub executable: bool,
+}
+
+impl PathInfo {
+    /// Describes an object.
+    ///
+    /// # Arguments
+    ///
+    /// * `kind` - The kind of object.
+    /// * `len` - The object's size, in bytes.
+    /// * `readable` - Whether the shell's user may read the object.
+    /// * `writable` - Whether the shell's user may write the object.
+    /// * `executable` - Whether the shell's user may execute or search the object.
+    pub const fn new(
+        kind: PathKind,
+        len: u64,
+        readable: bool,
+        writable: bool,
+        executable: bool,
+    ) -> Self {
+        Self {
+            kind,
+            len,
+            readable,
+            writable,
+            executable,
+        }
+    }
+}
+
+/// An entry of a directory, as a [`Filesystem`] lists it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct DirEntryInfo {
+    /// The entry's name within its directory.
+    pub name: std::ffi::OsString,
+    /// A description of the entry.
+    pub info: PathInfo,
+}
+
+impl DirEntryInfo {
+    /// Describes a directory entry.
+    ///
+    /// # Arguments
+    ///
+    /// * `name` - The entry's name within its directory.
+    /// * `info` - A description of the entry.
+    pub fn new(name: impl Into<std::ffi::OsString>, info: PathInfo) -> Self {
+        Self {
+            name: name.into(),
+            info,
+        }
+    }
+}
+
+/// The default filesystem implementation, which opens and inspects paths natively.
 #[derive(Clone, Default)]
 pub struct DefaultFilesystem;
 

@@ -49,8 +49,9 @@ without its front end. Keep that in mind when deciding what to export.
 - Shells are built with `Shell::builder()`, a type-safe builder.
 - `Shell` is generic over `ShellExtensions`, which lets embedders swap in parts of its
   behavior (today, how errors are formatted, how processes are launched, which filesystem
-  opens paths, and how the tasks the shell runs concurrently with itself are started) at
-  compile time.
+  opens, describes and lists the paths the shell itself accesses (redirections, `source`,
+  file tests and pathname expansion), and how the tasks the shell runs concurrently with
+  itself are started) at compile time.
 - Platform-specific code lives under the `sys` module, so the rest of the crate stays
   platform-neutral.
 - Builtins meet the shell at one contract, `brush_core::builtins`, which names no

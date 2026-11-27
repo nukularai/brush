@@ -1190,6 +1190,7 @@ impl<'a, SE: extensions::ShellExtensions> WordExpander<'a, SE> {
         let expansion = pattern
             .expand(
                 self.shell.working_dir(),
+                self.shell.filesystem(),
                 Some(&patterns::Pattern::accept_all_expand_filter),
                 &options,
             )

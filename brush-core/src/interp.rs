@@ -1786,13 +1786,7 @@ pub(crate) async fn setup_redirect(
                     let expanded_file_path = PathBuf::from(expanded_fields.remove(0));
 
                     let default_fd_if_unspecified = get_default_fd_for_redirect_kind(kind);
-                    let mut intent = extensions::OpenIntent {
-                        read: false,
-                        write: false,
-                        append: false,
-                        truncate: false,
-                        create: false,
-                    };
+                    let mut intent = extensions::OpenIntent::none();
                     match kind {
                         ast::IoFileRedirectKind::Read => {
                             options.read(true);
@@ -1805,10 +1799,11 @@ pub(crate) async fn setup_redirect(
                             {
                                 // First check to see if the path points to an existing regular
                                 // file.
-                                if !shell.absolute_path(&expanded_file_path).is_file() {
-                                    options.create(true);
-                                } else {
+                                if shell.is_existing_regular_file(&expanded_file_path) {
                                     options.create_new(true);
+                                    intent.create_new = true;
+                                } else {
+                                    options.create(true);
                                 }
                                 options.write(true);
                             } else {
@@ -2032,11 +2027,11 @@ fn setup_redirect_output_and_error_to(
             &file_options,
             file_path,
             extensions::OpenIntent {
-                read: false,
                 write: true,
                 append,
                 truncate: !append,
                 create: true,
+                ..extensions::OpenIntent::none()
             },
             params,
         )

@@ -125,13 +125,7 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
             .open_file(
                 &options,
                 path,
-                crate::extensions::OpenIntent {
-                    read: true,
-                    write: false,
-                    append: false,
-                    truncate: false,
-                    create: false,
-                },
+                crate::extensions::OpenIntent::read_only(),
                 params,
             )
             .map_err(|e| error::ErrorKind::FailedSourcingFile(path.to_owned(), e))?;

@@ -7,7 +7,9 @@ use normalize_path::NormalizePath as _;
 use crate::{
     ExecutionParameters, ShellFd,
     env::{EnvironmentLookup, EnvironmentScope},
-    error, extensions::Filesystem as _, openfiles, pathsearch,
+    error,
+    extensions::Filesystem as _,
+    openfiles, pathsearch,
     sys::users,
     variables,
 };
@@ -224,6 +226,19 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
             path.to_owned()
         } else {
             self.working_dir().join(path)
+        }
+    }
+
+    /// Returns whether the given path names an existing regular file, asking the
+    /// shell's filesystem first.
+    ///
+    /// # Arguments
+    ///
+    /// * `path` - The path to check; may be relative to the shell's working directory.
+    pub(crate) fn is_existing_regular_file(&self, path: impl AsRef<Path>) -> bool {
+        match self.filesystem.metadata(path.as_ref(), true) {
+            Some(info) => info.is_ok_and(|info| info.kind == crate::extensions::PathKind::File),
+            None => self.absolute_path(path).is_file(),
         }
     }
 
