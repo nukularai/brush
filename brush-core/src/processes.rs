@@ -59,6 +59,38 @@ impl ChildProcess {
         self
     }
 
+    /// Runs `hook` after the process exits and before its result is reported,
+    /// keeping the process id, process group and job control of `self`.
+    ///
+    /// The hook runs once, when the process exits: not when it stops, and not if
+    /// waiting for it fails. An error from the hook is reported as an error
+    /// waiting for the process.
+    ///
+    /// # Arguments
+    ///
+    /// * `hook` - Called with the process's result once it exits.
+    #[must_use]
+    pub fn on_exit<F, Fut>(self, hook: F) -> Self
+    where
+        F: FnOnce(&ExecutionResult) -> Fut + Send + 'static,
+        Fut: futures::Future<Output = Result<(), std::io::Error>> + Send + 'static,
+    {
+        let exec_future = self
+            .exec_future
+            .into_inner()
+            .unwrap_or_else(PoisonError::into_inner);
+
+        Self {
+            exec_future: std::sync::Mutex::new(Box::pin(async move {
+                let result = exec_future.await?;
+                hook(&result).await?;
+                Ok(result)
+            })),
+            pid: self.pid,
+            pgid: self.pgid,
+        }
+    }
+
     /// Returns the process's ID, if it's a native process of the shell's.
     pub const fn pid(&self) -> Option<sys::process::ProcessId> {
         self.pid

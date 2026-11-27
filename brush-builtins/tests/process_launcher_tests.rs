@@ -465,6 +465,89 @@ async fn a_process_that_cant_be_waited_for_fails_the_command() -> Result<()> {
     Ok(())
 }
 
+/// What [`ExitHookLauncher`] saw of a native process.
+#[cfg(unix)]
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Hooked {
+    /// The process and group IDs before and after the exit hook was added.
+    ids_before_hook: (Option<i32>, Option<i32>),
+    ids_after_hook: (Option<i32>, Option<i32>),
+    /// The statuses the hook saw, one per run of the hook.
+    statuses: Vec<u8>,
+}
+
+/// Launches native processes with an exit hook that records each one's status.
+#[cfg(unix)]
+#[derive(Clone, Default)]
+struct ExitHookLauncher {
+    hooked: Arc<Mutex<Hooked>>,
+}
+
+#[cfg(unix)]
+impl ProcessLauncher for ExitHookLauncher {
+    fn spawn(&self, request: LaunchRequest) -> Result<ChildProcess, std::io::Error> {
+        let child = brush_core::extensions::DefaultProcessLauncher.spawn(request)?;
+        let ids_before_hook = (child.pid(), child.pgid());
+
+        let hooked = self.hooked.clone();
+        let child = child.on_exit(move |result| {
+            let status = u8::from(&result.exit_code);
+            async move {
+                hooked
+                    .lock()
+                    .map_err(|_| std::io::Error::other("lock poisoned"))?
+                    .statuses
+                    .push(status);
+                Ok(())
+            }
+        });
+
+        let ids_after_hook = (child.pid(), child.pgid());
+        let mut hooked = self
+            .hooked
+            .lock()
+            .map_err(|_| std::io::Error::other("lock poisoned"))?;
+        hooked.ids_before_hook = ids_before_hook;
+        hooked.ids_after_hook = ids_after_hook;
+        drop(hooked);
+
+        Ok(child)
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn an_exit_hook_sees_the_exit_and_keeps_the_native_process() -> Result<()> {
+    let launcher = ExitHookLauncher::default();
+    let mut shell = brush_core::Shell::builder_with_extensions::<
+        ShellExtensionsImpl<DefaultErrorFormatter, ExitHookLauncher>,
+    >()
+    .default_builtins(BuiltinSet::BashMode)
+    .process_launcher(launcher.clone())
+    .build()
+    .await?;
+
+    let params = shell.default_exec_params();
+    let _ = shell
+        .run_string(
+            "/bin/sh -c 'exit 3'; status=$?",
+            &brush_core::SourceInfo::default(),
+            &params,
+        )
+        .await?;
+
+    assert_eq!(shell.env_str("status").as_deref(), Some("3"));
+    let hooked = launcher
+        .hooked
+        .lock()
+        .map_err(|_| anyhow::anyhow!("lock poisoned"))?;
+    assert!(hooked.ids_before_hook.0.is_some(), "{hooked:?}");
+    assert_eq!(hooked.ids_after_hook, hooked.ids_before_hook);
+    assert_eq!(hooked.statuses, [3]);
+
+    Ok(())
+}
+
 #[tokio::test]
 #[ignore = "TODO(exec): exec fails where the launcher can't replace the shell's process"]
 async fn exec_with_a_launcher_that_cant_exec_runs_the_program_then_exits() -> Result<()> {

@@ -279,6 +279,11 @@ impl ErrorFormatter for DefaultErrorFormatter {}
 ///   pipeline stage after the first is asked to run in the shell's group
 ///   ([`ProcessGroup::Inherit`](crate::processes::ProcessGroup::Inherit)), not
 ///   the first stage's.
+///
+/// A launcher that only needs to act when a process exits (e.g., to deliver
+/// what it wrote) can hand the request on to the [`DefaultProcessLauncher`] and
+/// wrap the native child it gets with [`ChildProcess::on_exit`], which keeps it
+/// a native child.
 pub trait ProcessLauncher: Clone + Default + Send + Sync + 'static {
     /// Starts a process.
     ///
