@@ -4,6 +4,10 @@ use std::borrow::Cow;
 use std::collections::VecDeque;
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
 
 use crate::arithmetic::{self, ExpandAndEvaluate};
 use crate::commands::{self, CommandArg};
@@ -33,6 +37,7 @@ struct PipelineExecutionContext<'a, SE: extensions::ShellExtensions> {
 /// Parameters for execution.
 #[derive(Clone, Default)]
 pub struct ExecutionParameters {
+    command: Option<Arc<CommandState>>,
     /// The open files tracked by the current context.
     open_files: openfiles::OpenFiles,
     /// Policy for how to manage spawned external processes.
@@ -43,6 +48,10 @@ pub struct ExecutionParameters {
 }
 
 impl ExecutionParameters {
+    fn command_id(&self) -> u64 {
+        self.command.as_ref().map_or(0, |command| command.id)
+    }
+
     /// Returns the standard input file; usable with `write!` et al.
     ///
     /// # Arguments
@@ -662,6 +671,77 @@ async fn wait_for_pipeline_processes_and_update_status(
     Ok(result)
 }
 
+struct CommandState {
+    id: u64,
+    // A shell can turn a setup error into a normal exit status, even in a task.
+    setup_failed: AtomicBool,
+}
+
+struct CommandGuard<FS: extensions::Filesystem> {
+    filesystem: FS,
+    command: Arc<CommandState>,
+    finished: bool,
+}
+
+impl<FS: extensions::Filesystem> CommandGuard<FS> {
+    fn begin(filesystem: &FS, params: &mut ExecutionParameters) -> Option<Self> {
+        let id = filesystem.begin_command();
+        params.command = (id != 0).then(|| {
+            Arc::new(CommandState {
+                id,
+                setup_failed: AtomicBool::new(false),
+            })
+        });
+        Some(Self {
+            command: params.command.clone()?,
+            filesystem: filesystem.clone(),
+            finished: false,
+        })
+    }
+
+    async fn complete(mut self, result: ExecutionResult) -> std::io::Result<()> {
+        if self.command.setup_failed.load(Ordering::Relaxed) {
+            return Ok(());
+        }
+        let outcome = self
+            .filesystem
+            .complete_command(self.command.id, Some(result))
+            .await;
+        self.finished = true;
+        outcome
+    }
+
+    async fn track(
+        self,
+        spawn: ExecutionSpawnResult,
+    ) -> Result<ExecutionSpawnResult, error::Error> {
+        Ok(match spawn {
+            ExecutionSpawnResult::Completed(result) => {
+                self.complete(result.clone()).await?;
+                ExecutionSpawnResult::Completed(result)
+            }
+            ExecutionSpawnResult::StartedProcess(child) => ExecutionSpawnResult::StartedProcess(
+                child.on_exit(move |result| self.complete(result.clone())),
+            ),
+            ExecutionSpawnResult::StartedTask(task) => {
+                ExecutionSpawnResult::StartedTask(tasks::TaskHandle::from_future(async move {
+                    let result = task.await??;
+                    self.complete(result.clone()).await?;
+                    Ok(Ok(result))
+                }))
+            }
+        })
+    }
+}
+
+impl<FS: extensions::Filesystem> Drop for CommandGuard<FS> {
+    fn drop(&mut self) {
+        if !self.finished {
+            self.filesystem.abandon_command(self.command.id);
+        }
+    }
+}
+
 #[async_trait::async_trait]
 impl<SE: extensions::ShellExtensions> ExecuteInPipeline<SE> for ast::Command {
     async fn execute_in_pipeline(
@@ -676,8 +756,9 @@ impl<SE: extensions::ShellExtensions> ExecuteInPipeline<SE> for ast::Command {
         // Updates the shell with information about the currently executing command.
         pipeline_context.shell.set_current_cmd(self);
 
-        match self {
-            Self::Simple(simple) => simple.execute_in_pipeline(pipeline_context, params).await,
+        let guard = CommandGuard::begin(pipeline_context.shell.filesystem(), &mut params);
+        let spawn = match self {
+            Self::Simple(simple) => simple.execute_in_pipeline(pipeline_context, params).await?,
             Self::Compound(compound, redirects) => {
                 // Set up any additional redirects.
                 if let Some(redirects) = redirects {
@@ -691,17 +772,25 @@ impl<SE: extensions::ShellExtensions> ExecuteInPipeline<SE> for ast::Command {
                     // That lets the pipeline start readers before writers fill the pipe.
                     commands::ShellForCommand::OwnedShell { target, .. } => {
                         let task = spawn_compound_in_subshell(*target, compound.clone(), params);
-                        Ok(ExecutionSpawnResult::StartedTask(task.await))
+                        ExecutionSpawnResult::StartedTask(task.await)
                     }
                     commands::ShellForCommand::ParentShell(shell) => {
-                        Ok(compound.execute(shell, &params).await?.into())
+                        let result = compound.execute(shell, &params).await?;
+                        drop(params);
+                        result.into()
                     }
                 }
             }
-            Self::Function(func) => Ok(func
-                .execute(&mut pipeline_context.shell, &params)
-                .await?
-                .into()),
+            Self::Function(func) => {
+                let result = func.execute(&mut pipeline_context.shell, &params).await?;
+                drop(params);
+                result.into()
+            }
+        };
+
+        match guard {
+            Some(guard) => guard.track(spawn).await,
+            None => Ok(spawn),
         }
     }
 }
@@ -1343,7 +1432,12 @@ impl<SE: extensions::ShellExtensions> ExecuteInPipeline<SE> for ast::SimpleComma
                 process_group_id: context.process_group_id,
             };
 
-            match execute_command(context, params, cmd_name, &assignments, args).await {
+            let command = params.command.clone();
+            let outcome = execute_command(context, params, cmd_name, &assignments, args).await;
+            if let (Err(_), Some(command)) = (&outcome, command) {
+                command.setup_failed.store(true, Ordering::Relaxed);
+            }
+            match outcome {
                 Ok(result) => Ok(result),
                 // In a shell of its own, as an expansion error in a prefix
                 // assignment is, an error ends the stage alone.
@@ -1753,8 +1847,20 @@ async fn apply_assignment(
     shell.env_mut().add(variable_name, new_var, creation_scope)
 }
 
-#[expect(clippy::too_many_lines)]
 pub(crate) async fn setup_redirect(
+    shell: &mut Shell<impl extensions::ShellExtensions>,
+    params: &mut ExecutionParameters,
+    redirect: &ast::IoRedirect,
+) -> Result<(), error::Error> {
+    let outcome = apply_redirect(shell, params, redirect).await;
+    if let (Err(_), Some(command)) = (&outcome, &params.command) {
+        command.setup_failed.store(true, Ordering::Relaxed);
+    }
+    outcome
+}
+
+#[expect(clippy::too_many_lines)]
+async fn apply_redirect(
     shell: &mut Shell<impl extensions::ShellExtensions>,
     params: &'_ mut ExecutionParameters,
     redirect: &ast::IoRedirect,
@@ -1787,6 +1893,7 @@ pub(crate) async fn setup_redirect(
 
                     let default_fd_if_unspecified = get_default_fd_for_redirect_kind(kind);
                     let mut intent = extensions::OpenIntent::none();
+                    intent.command_id = params.command_id();
                     match kind {
                         ast::IoFileRedirectKind::Read => {
                             options.read(true);
@@ -2027,6 +2134,7 @@ fn setup_redirect_output_and_error_to(
             &file_options,
             file_path,
             extensions::OpenIntent {
+                command_id: params.command_id(),
                 write: true,
                 append,
                 truncate: !append,

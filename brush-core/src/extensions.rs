@@ -1,7 +1,7 @@
 //! Definition of shell behavior traits and defaults.
 
 use crate::{
-    Shell, error, extensions,
+    ExecutionResult, Shell, error, extensions,
     processes::{ChildProcess, LaunchRequest},
     sys,
     tasks::TaskHandle,
@@ -9,11 +9,35 @@ use crate::{
 
 /// The filesystem used to open and inspect the paths the shell accesses.
 ///
-/// Every method may decline a path by returning `None`, which lets the shell
+/// Each path operation may decline a path by returning `None`, which lets the shell
 /// handle it natively; the default implementation declines every path. Paths are
 /// the ones supplied to the shell, as written, before they are resolved against
 /// the shell's working directory.
 pub trait Filesystem: Clone + Default + Send + Sync + 'static {
+    /// Returns an ID for the command about to set up its redirects, or zero
+    /// to opt out of completion and abandonment notifications.
+    ///
+    /// Commands can nest and run concurrently. Clones of the filesystem should
+    /// share any state used to track their IDs.
+    fn begin_command(&self) -> u64 {
+        0
+    }
+
+    /// Finishes a command after it releases its redirects. The result, when
+    /// available, is the command's own, before pipeline aggregation or negation.
+    /// An error is reported as an error executing the command.
+    fn complete_command(
+        &self,
+        _id: u64,
+        _result: Option<ExecutionResult>,
+    ) -> impl Future<Output = std::io::Result<()>> + Send {
+        async { Ok(()) }
+    }
+
+    /// Releases a command whose setup failed or whose execution or completion
+    /// was dropped before it finished.
+    fn abandon_command(&self, _id: u64) {}
+
     /// Opens a path, or returns `None` to let the shell open it natively.
     ///
     /// # Arguments
@@ -68,6 +92,9 @@ pub trait Filesystem: Clone + Default + Send + Sync + 'static {
 #[derive(Clone, Copy, Debug)]
 #[non_exhaustive]
 pub struct OpenIntent {
+    /// The ID from [`Filesystem::begin_command`] for a redirect, or zero
+    /// for an untracked command or an open unrelated to redirects.
+    pub command_id: u64,
     /// Whether the shell needs to read from the opened path.
     pub read: bool,
     /// Whether the shell needs to write to the opened path.
@@ -94,6 +121,7 @@ impl OpenIntent {
     /// Returns an intent requesting no access, for the shell to add to.
     pub(crate) const fn none() -> Self {
         Self {
+            command_id: 0,
             read: false,
             write: false,
             append: false,

@@ -6,7 +6,7 @@ use std::os::unix::process::ExitStatusExt;
 use crate::{error, processes, tasks};
 
 /// Represents the result of executing a command or similar item.
-#[derive(Default)]
+#[derive(Clone, Default)]
 #[must_use]
 pub struct ExecutionResult {
     /// The control flow transition to apply after execution.
