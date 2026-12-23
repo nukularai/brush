@@ -19,6 +19,11 @@ pub(crate) struct Substitutions {
 
 impl Substitutions {
     #[cfg(not(windows))]
+    #[expect(
+        clippy::unused_self,
+        clippy::needless_pass_by_ref_mut,
+        reason = "only Windows collects temporary files"
+    )]
     pub(crate) fn argument(
         &mut self,
         shell: &Shell<impl ShellExtensions>,
@@ -66,6 +71,14 @@ impl Substitutions {
         Ok(input)
     }
 
+    #[cfg_attr(
+        not(windows),
+        expect(
+            clippy::unused_self,
+            clippy::missing_const_for_fn,
+            reason = "only Windows collects temporary files"
+        )
+    )]
     pub(crate) fn track(self, result: ExecutionSpawnResult) -> ExecutionSpawnResult {
         #[cfg(windows)]
         if !self.paths.is_empty() {

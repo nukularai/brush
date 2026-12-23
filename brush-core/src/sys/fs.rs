@@ -8,7 +8,7 @@ pub(crate) const fn working_directory(path: std::path::PathBuf) -> std::path::Pa
 }
 
 #[cfg(not(windows))]
-pub(crate) fn command_paths<I: Iterator>(paths: I, _: &std::path::Path) -> I {
+pub(crate) const fn command_paths<I: Iterator>(paths: I, _: &std::path::Path) -> I {
     paths
 }
 
