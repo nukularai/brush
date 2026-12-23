@@ -30,6 +30,7 @@ pub mod tokio_process;
 pub(crate) mod tokio_tasks;
 
 pub mod fs;
+pub(crate) mod substitution;
 
 pub use platform::async_pipe;
 #[cfg(any(unix, windows))]

@@ -1293,6 +1293,7 @@ impl<SE: extensions::ShellExtensions> ExecuteInPipeline<SE> for ast::SimpleComma
         let mut assignments = vec![];
         let mut args: Vec<CommandArg> = vec![];
         let mut command_takes_assignments = false;
+        let mut substitutions = sys::substitution::Substitutions::default();
 
         // Capture the status change count before expansion, so we can detect
         // if expansion (e.g., command substitution) set an exit status.
@@ -1308,20 +1309,13 @@ impl<SE: extensions::ShellExtensions> ExecuteInPipeline<SE> for ast::SimpleComma
                     }
                 }
                 CommandPrefixOrSuffixItem::ProcessSubstitution(kind, subshell_command) => {
-                    let (installed_fd_num, substitution_file) = setup_process_substitution(
-                        &context.shell,
-                        &params,
-                        kind,
-                        subshell_command,
-                    )?;
-
-                    params
-                        .open_files
-                        .set_fd(installed_fd_num, substitution_file);
-
-                    args.push(CommandArg::String(std::format!(
-                        "/dev/fd/{installed_fd_num}"
-                    )));
+                    let input = substitutions
+                        .argument(&context.shell, &params, kind, subshell_command)
+                        .await?;
+                    if let Some((fd, file)) = input.descriptor {
+                        params.set_fd(fd, file);
+                    }
+                    args.push(CommandArg::String(input.path));
                 }
                 CommandPrefixOrSuffixItem::AssignmentWord(assignment, word) => {
                     if args.is_empty() {
@@ -1438,7 +1432,7 @@ impl<SE: extensions::ShellExtensions> ExecuteInPipeline<SE> for ast::SimpleComma
                 command.setup_failed.store(true, Ordering::Relaxed);
             }
             match outcome {
-                Ok(result) => Ok(result),
+                Ok(result) => Ok(substitutions.track(result)),
                 // In a shell of its own, as an expansion error in a prefix
                 // assignment is, an error ends the stage alone.
                 Err(err) if in_owned_shell => {
@@ -2059,13 +2053,14 @@ async fn apply_redirect(
                                 subshell_cmd,
                             )?;
 
-                            let target_file = substitution_file.clone();
-                            params.open_files.set_fd(substitution_fd, substitution_file);
+                            if sys::substitution::INHERITS_DESCRIPTORS {
+                                params.set_fd(substitution_fd, substitution_file.clone());
+                            }
 
                             let fd_num = specified_fd_num
                                 .unwrap_or_else(|| get_default_fd_for_redirect_kind(kind));
 
-                            params.open_files.set_fd(fd_num, target_file);
+                            params.set_fd(fd_num, substitution_file);
                         }
                         _ => return error::unimp("invalid process substitution"),
                     }
@@ -2170,7 +2165,7 @@ const fn get_default_fd_for_redirect_kind(kind: &ast::IoFileRedirectKind) -> She
     }
 }
 
-fn setup_process_substitution(
+pub(crate) fn setup_process_substitution(
     shell: &Shell<impl extensions::ShellExtensions>,
     params: &ExecutionParameters,
     kind: &ast::ProcessSubstitutionKind,
