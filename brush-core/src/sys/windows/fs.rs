@@ -157,7 +157,8 @@ pub fn open_null_file() -> Result<std::fs::File, error::Error> {
 
 /// Gives the platform an opportunity to handle a special file path (e.g. `/dev/null`).
 pub fn try_open_special_file(path: &Path) -> Option<Result<std::fs::File, std::io::Error>> {
-    if path.ends_with("dev/null") && path.is_absolute() {
+    // `/dev/null` has a root but no drive, which `is_absolute` requires on Windows.
+    if path.ends_with("dev/null") && path.has_root() {
         Some(open_null_file().map_err(std::io::Error::other))
     } else {
         None
@@ -320,6 +321,17 @@ pub fn normalize_path_separators(s: &str) -> std::borrow::Cow<'_, str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn null_device_needs_no_drive_letter() {
+        for path in ["/dev/null", r"\dev\null", "C:/dev/null"] {
+            assert!(
+                try_open_special_file(Path::new(path)).is_some_and(|file| file.is_ok()),
+                "{path}"
+            );
+        }
+        assert!(try_open_special_file(Path::new("dev/null")).is_none());
+    }
 
     #[test]
     fn path_separator_helpers_both_slashes() {
