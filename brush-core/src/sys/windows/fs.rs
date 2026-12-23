@@ -9,6 +9,55 @@ use crate::error;
 // Selectively re-export items from stubs that we don't override.
 pub(crate) use crate::sys::stubs::fs::MetadataExt;
 
+/// Verbatim paths disable Win32 normalization. Only shorten one when the
+/// normal spelling resolves back to exactly the same directory.
+pub(crate) fn working_directory(path: PathBuf) -> PathBuf {
+    let Some(rest) = path.to_str().and_then(|s| s.strip_prefix(r"\\?\")) else {
+        return path;
+    };
+    let plain = if let Some(share) = rest.strip_prefix(r"UNC\") {
+        PathBuf::from(std::format!(r"\\{share}"))
+    } else if matches!(rest.as_bytes(), [letter, b':', b'\\', ..] if letter.is_ascii_alphabetic()) {
+        PathBuf::from(rest)
+    } else {
+        return path;
+    };
+    if plain.canonicalize().is_ok_and(|resolved| resolved == path) {
+        plain
+    } else {
+        path
+    }
+}
+
+/// Maps Git Bash mount points, without interpreting drive-relative or UNC paths.
+pub(crate) fn mounted_path(path: &Path) -> Option<PathBuf> {
+    let path = path.to_str()?.strip_prefix('/')?;
+    let (mount, suffix) = path.split_once('/').unwrap_or((path, ""));
+    let mut root = if mount == "tmp" {
+        std::env::temp_dir().components().as_path().to_owned()
+    } else if let [letter] = mount.as_bytes()
+        && letter.is_ascii_alphabetic()
+    {
+        let drive = PathBuf::from(std::format!(
+            "{}:\\",
+            char::from(letter.to_ascii_uppercase())
+        ));
+        if !drive.is_dir() {
+            return None;
+        }
+        drive
+    } else {
+        return None;
+    };
+    if !suffix.is_empty() {
+        if !root.as_os_str().as_encoded_bytes().ends_with(b"\\") {
+            root.as_mut_os_string().push("\\");
+        }
+        root.as_mut_os_string().push(suffix.trim_start_matches('/'));
+    }
+    Some(root)
+}
+
 /// Cached list of executable extensions from the `PATHEXT` environment
 /// variable. Each entry retains its leading dot (e.g. `".exe"`) and is stored
 /// lowercased so case-insensitive comparisons can be done without allocating.
@@ -45,6 +94,45 @@ fn has_executable_extension(path: &Path) -> bool {
     })
 }
 
+/// Search WSL launchers last, never ahead of an installed Windows shell.
+pub(crate) fn command_paths<P: AsRef<Path>>(
+    paths: impl Iterator<Item = P>,
+    name: &Path,
+) -> impl Iterator<Item = P> {
+    if !["sh", "bash", "sh.exe", "bash.exe"]
+        .iter()
+        .any(|shell| name.as_os_str().eq_ignore_ascii_case(shell))
+    {
+        return itertools::Either::Left(paths);
+    }
+    let mut ordered: Vec<_> = paths.collect();
+    ordered.sort_by_key(|dir| {
+        let dir = dir.as_ref();
+        dir.file_name().is_some_and(|name| {
+            name.eq_ignore_ascii_case("System32")
+                || (name.eq_ignore_ascii_case("WindowsApps")
+                    && dir
+                        .parent()
+                        .and_then(Path::file_name)
+                        .is_some_and(|parent| parent.eq_ignore_ascii_case("Microsoft")))
+        })
+    });
+    itertools::Either::Right(ordered.into_iter())
+}
+
+fn is_script(path: &Path) -> bool {
+    use std::io::Read as _;
+
+    path.is_file()
+        && (path
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("sh"))
+            || std::fs::File::open(path).is_ok_and(|mut file| {
+                let mut prefix = [0; 2];
+                file.read_exact(&mut prefix).is_ok() && &prefix == b"#!"
+            }))
+}
+
 /// Returns true if `path` is, by itself, an existing executable file.
 ///
 /// Used both for the initial check in [`resolve_executable`] and for
@@ -57,12 +145,16 @@ fn is_executable_file(path: &Path) -> bool {
 ///
 /// If the path is already a file with a `PATHEXT` extension, it is returned
 /// unchanged (no allocation). Otherwise, each `PATHEXT` extension is appended
-/// in turn and the first existing file is returned.
+/// in turn. A `.sh` or shebang script is also executable without `PATHEXT`.
 pub fn resolve_executable(path: PathBuf) -> Option<PathBuf> {
+    let path = mounted_path(&path).unwrap_or(path);
     if is_executable_file(&path) {
         return Some(path);
     }
-    // Try appending each PATHEXT extension.
+    with_executable_extension(&path).or_else(|| is_script(&path).then_some(path))
+}
+
+fn with_executable_extension(path: &Path) -> Option<PathBuf> {
     for ext in PATHEXT_EXTENSIONS.iter() {
         let mut name = path.as_os_str().to_owned();
         name.push(ext);
@@ -80,7 +172,11 @@ pub fn resolve_executable(path: PathBuf) -> Option<PathBuf> {
 /// For example, if the cwd is `C:/` and there's an executable at `C:/tools/my_tool.cmd`, we expect `tools/my_tool`
 /// to resolve to the executable `my_tool.cmd` (assuming `.CMD` is part of `PATHEXT`).
 pub(crate) fn resolve_executable_path(path: PathBuf, working_dir: &Path) -> PathBuf {
-    resolve_executable(working_dir.join(&path)).unwrap_or(path)
+    let path = mounted_path(&path).unwrap_or_else(|| working_dir.join(path));
+    if is_executable_file(&path) {
+        return path;
+    }
+    with_executable_extension(&path).unwrap_or(path)
 }
 
 impl crate::sys::fs::PathExt for Path {
@@ -93,16 +189,7 @@ impl crate::sys::fs::PathExt for Path {
     }
 
     fn executable(&self) -> bool {
-        if is_executable_file(self) {
-            return true;
-        }
-        // Try each PATHEXT extension without allocating a separate PathBuf
-        // per candidate until one exists.
-        PATHEXT_EXTENSIONS.iter().any(|ext| {
-            let mut name = self.as_os_str().to_owned();
-            name.push(ext);
-            Self::new(&name).is_file()
-        })
+        is_executable_file(self) || with_executable_extension(self).is_some() || is_script(self)
     }
 
     fn exists_and_is_block_device(&self) -> bool {
@@ -321,6 +408,31 @@ pub fn normalize_path_separators(s: &str) -> std::borrow::Cow<'_, str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn verbatim_working_directory_keeps_significant_trailing_dot() -> anyhow::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path().canonicalize()?;
+        let normal = root.join("dir");
+        let dotted = root.join("dir.");
+        std::fs::create_dir(&normal)?;
+        std::fs::create_dir(&dotted)?;
+        anyhow::ensure!(working_directory(normal) == temp.path().join("dir"));
+        anyhow::ensure!(working_directory(dotted.clone()) == dotted);
+        Ok(())
+    }
+
+    #[test]
+    fn script_on_path_does_not_require_a_pathext_suffix() -> anyhow::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let path = temp.path().join("tool");
+        std::fs::write(&path, "#!/bin/sh\nexit 0\n")?;
+        anyhow::ensure!(resolve_executable(path.clone()).as_ref() == Some(&path));
+        let wrapper = path.with_extension("cmd");
+        std::fs::write(&wrapper, "@exit /b 0\r\n")?;
+        anyhow::ensure!(resolve_executable(path) == Some(wrapper));
+        Ok(())
+    }
 
     #[test]
     fn null_device_needs_no_drive_letter() {

@@ -60,12 +60,15 @@ pub(crate) fn exec(command: LaunchRequest) -> std::io::Error {
 
 /// Composes the `std::process::Command` that starts a process.
 fn compose_std_command(command: LaunchRequest) -> std::io::Result<std::process::Command> {
-    let mut cmd = std::process::Command::new(command.program);
-
-    // Override argv[0].
-    // NOTE: Not supported on all platforms.
-    cmd.arg0(command.argv0);
-    cmd.args(command.args);
+    #[cfg(windows)]
+    let mut cmd = super::windows::launch::compose(&command)?;
+    #[cfg(unix)]
+    let mut cmd = {
+        let mut cmd = std::process::Command::new(command.program);
+        cmd.arg0(command.argv0);
+        cmd.args(command.args);
+        cmd
+    };
     cmd.current_dir(command.working_dir);
     cmd.env_clear();
     cmd.envs(command.env);

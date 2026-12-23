@@ -2,6 +2,21 @@
 
 pub use super::platform::fs::*;
 
+#[cfg(not(windows))]
+pub(crate) const fn working_directory(path: std::path::PathBuf) -> std::path::PathBuf {
+    path
+}
+
+#[cfg(not(windows))]
+pub(crate) fn command_paths<I: Iterator>(paths: I, _: &std::path::Path) -> I {
+    paths
+}
+
+#[cfg(not(windows))]
+pub(crate) const fn mounted_path(_: &std::path::Path) -> Option<std::path::PathBuf> {
+    None
+}
+
 /// Extension trait for path-related filesystem operations.
 pub trait PathExt {
     /// Returns true if the path exists and is readable by the current user.

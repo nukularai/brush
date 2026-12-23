@@ -113,7 +113,7 @@ where
     N: AsRef<Path>,
 {
     ExecutablePathSearch {
-        paths: paths.collect(),
+        paths: sys::fs::command_paths(paths, filename.as_ref()).collect(),
         filename,
     }
 }
@@ -136,7 +136,7 @@ where
 {
     let mut first_non_executable = None;
 
-    for dir in paths {
+    for dir in sys::fs::command_paths(paths.into_iter(), filename.as_ref()) {
         let path = dir.as_ref().join(filename.as_ref());
 
         // Remember the first non-directory entry seen, in case no executable turns up.

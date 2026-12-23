@@ -5,7 +5,7 @@ use std::{
     borrow::Cow,
     collections::VecDeque,
     ffi::{OsStr, OsString},
-    path::Path,
+    path::{Path, PathBuf},
 };
 
 /// Represents a piece of a shell pattern.
@@ -320,12 +320,17 @@ impl Pattern {
             if !listed_written_prefix {
                 listed_written_prefix = true;
                 if !written_prefix.is_empty()
-                    && let Some(listing) =
-                        filesystem.read_dir(Path::new(written_dir(&written_prefix)))
+                    && let Some(names) = filesystem
+                        .read_dir(Path::new(written_dir(&written_prefix)))
+                        .map(entry_names)
+                        .or_else(|| {
+                            sys::fs::mounted_path(Path::new(&written_prefix))
+                                .as_deref()
+                                .map(read_names)
+                        })
                 {
                     paths_so_far.clear();
-                    written_listings
-                        .push((std::mem::take(&mut written_prefix), entry_names(listing)));
+                    written_listings.push((std::mem::take(&mut written_prefix), names));
                 }
             }
             for dir in std::mem::take(&mut written_paths) {
@@ -565,7 +570,9 @@ fn written_path_exists(
 ) -> bool {
     match filesystem.metadata(Path::new(path), false) {
         Some(info) => info.is_ok(),
-        None => working_dir.join(path).symlink_metadata().is_ok(),
+        None => native_written_path(working_dir, path)
+            .symlink_metadata()
+            .is_ok(),
     }
 }
 
@@ -578,15 +585,23 @@ fn read_written_dir(
 ) -> Vec<OsString> {
     match filesystem.read_dir(Path::new(written_dir(dir))) {
         Some(listing) => entry_names(listing),
-        None => working_dir.join(dir).read_dir().map_or_else(
-            |_| vec![],
-            |entries| {
-                entries
-                    .filter_map(|entry| entry.ok().map(|entry| entry.file_name()))
-                    .collect()
-            },
-        ),
+        None => read_names(&native_written_path(working_dir, dir)),
     }
+}
+
+fn native_written_path(working_dir: &Path, path: &str) -> PathBuf {
+    sys::fs::mounted_path(Path::new(path)).unwrap_or_else(|| working_dir.join(path))
+}
+
+fn read_names(path: &Path) -> Vec<OsString> {
+    path.read_dir().map_or_else(
+        |_| vec![],
+        |entries| {
+            entries
+                .filter_map(|entry| entry.ok().map(|entry| entry.file_name()))
+                .collect()
+        },
+    )
 }
 
 /// Returns the names in a filesystem's directory listing; a listing that failed has
