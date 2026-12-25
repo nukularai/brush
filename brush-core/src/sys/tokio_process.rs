@@ -22,10 +22,21 @@ pub(crate) fn spawn(command: LaunchRequest) -> std::io::Result<ChildProcess> {
     let process_group = command.process_group;
     // See `CreateOptions::kill_external_commands_on_drop` (false for ordinary shells).
     let kill_on_drop = command.kill_on_drop;
+    #[cfg(windows)]
+    let job = command.job.clone();
 
     let mut command = tokio::process::Command::from(compose_std_command(command)?);
     command.kill_on_drop(kill_on_drop);
-    let child = command.spawn()?;
+    #[cfg(windows)]
+    if job.is_some() {
+        command.creation_flags(super::windows::job::CREATE_SUSPENDED);
+    }
+    #[cfg_attr(not(windows), expect(unused_mut))]
+    let mut child = command.spawn()?;
+    #[cfg(windows)]
+    if let Some(job) = &job {
+        super::windows::job::join_and_resume(&mut child, job)?;
+    }
 
     #[expect(clippy::cast_possible_wrap)]
     let pid = child.id().map(|id| id as ProcessId);

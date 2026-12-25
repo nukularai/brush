@@ -199,6 +199,10 @@ pub struct LaunchRequest {
     /// Whether to kill the process if the shell drops the [`ChildProcess`] for it
     /// before it exits.
     pub kill_on_drop: bool,
+    /// On Windows, a Job Object the process joins before it runs any code, so that
+    /// no child it starts can be outside the job.
+    #[cfg(windows)]
+    pub job: Option<std::sync::Arc<std::os::windows::io::OwnedHandle>>,
 }
 
 /// The process group a process should run in. Platforms and
