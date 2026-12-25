@@ -32,5 +32,9 @@ pub(crate) fn find(args: Vec<OsString>) -> i32 {
 
 #[cfg(feature = "findutils.xargs")]
 pub(crate) fn xargs(args: Vec<OsString>) -> i32 {
+    #[cfg(windows)]
+    if let Some(code) = crate::xargs_input::run_escaped(&args) {
+        return code;
+    }
     run(args, ::findutils::xargs::xargs_main)
 }

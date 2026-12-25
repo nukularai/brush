@@ -181,28 +181,45 @@ fn tree(host: &Host) -> Outcome {
 
 fn pipe_into_xargs(host: &Host) -> Outcome {
     tree(host)?;
+    let nul = piped(
+        host,
+        &[".", "-name", "*.txt", "-print0"],
+        &["-0", "grep", "-l", "needle"],
+    )?;
+    let expected = vec![shown("sub dir/caf\u{e9} \u{1f680}.txt"), shown("top.txt")];
+    if sorted_lines(&nul) != expected || !nul.status.success() {
+        return Err(format!(
+            "find -print0 | xargs -0 grep -l: {:?}\n{}",
+            sorted_lines(&nul),
+            String::from_utf8_lossy(&nul.stderr)
+        ));
+    }
+    // Without -0 xargs reads backslashes as escapes; the Windows paths find
+    // prints must still arrive whole.
+    let lines = piped(host, &[".", "-name", "top.txt"], &["grep", "-l", "needle"])?;
+    expect_output(
+        "find | xargs grep -l",
+        &lines,
+        &format!("{}\n", shown("top.txt")),
+        0,
+    )
+}
+
+/// Runs `find <find>` piped into `xargs <xargs>`.
+fn piped(host: &Host, find: &[&str], xargs: &[&str]) -> Result<Output, String> {
     let mut find = host
-        .command("find", &[".", "-name", "*.txt", "-print0"])
+        .command("find", find)
         .stdout(Stdio::piped())
         .spawn()
         .map_err(|e| e.to_string())?;
     let pipe = find.stdout.take().ok_or("find has no stdout")?;
-    let xargs = host
-        .command("xargs", &["-0", "grep", "-l", "needle"])
+    let output = host
+        .command("xargs", xargs)
         .stdin(pipe)
         .output()
         .map_err(|e| e.to_string())?;
     find.wait().map_err(|e| e.to_string())?;
-    let expected = vec![shown("sub dir/caf\u{e9} \u{1f680}.txt"), shown("top.txt")];
-    if sorted_lines(&xargs) == expected && xargs.status.success() {
-        Ok(())
-    } else {
-        Err(format!(
-            "find | xargs grep -l: {:?}\n{}",
-            sorted_lines(&xargs),
-            String::from_utf8_lossy(&xargs.stderr)
-        ))
-    }
+    Ok(output)
 }
 
 fn find_exec(host: &Host) -> Outcome {

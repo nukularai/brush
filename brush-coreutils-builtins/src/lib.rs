@@ -49,6 +49,8 @@ mod grep;
 mod multicall;
 #[cfg(feature = "sed.sed")]
 mod sed;
+#[cfg(all(windows, feature = "findutils.xargs"))]
+mod xargs_input;
 
 pub use multicall::{CommandDir, run_invoked_command};
 

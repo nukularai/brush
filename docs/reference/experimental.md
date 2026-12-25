@@ -61,6 +61,11 @@ The crate also bundles `find` and `xargs` from
 `findutils.find`, `findutils.xargs`, `sed.sed` and `grep.grep`. They are not
 part of `coreutils.all`.
 
+On Windows, `xargs` treats a backslash in its input as part of the item, not
+as an escape, so the paths that `find` and native programs print arrive
+whole: `find . -name '*.txt' | xargs grep needle` works. Quotes still group
+words.
+
 A program that embeds brush can also offer the bundled utilities to every
 process, not only to the shell: `brush_coreutils_builtins::CommandDir`
 creates a directory of links named after the utilities that point at the
