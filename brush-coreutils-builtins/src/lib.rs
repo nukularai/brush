@@ -1,8 +1,10 @@
-//! Optional bundled coreutils for brush, powered by uutils/coreutils.
+//! Optional bundled utilities for brush, powered by uutils coreutils,
+//! findutils, sed and grep.
 //!
-//! Each utility is feature-gated (e.g., `coreutils.cat`, `coreutils.ls`) and
-//! can be individually enabled or disabled. The `coreutils.all` feature enables
-//! all cross-platform utilities.
+//! Each utility is feature-gated (e.g., `coreutils.cat`, `coreutils.ls`,
+//! `findutils.find`, `sed.sed`, `grep.grep`) and can be individually enabled
+//! or disabled. The `coreutils.all` feature enables all cross-platform
+//! coreutils.
 //!
 //! The crate exposes [`bundled_commands`], a registry of utility name to
 //! `uumain`-style function pointer. The binary consumer (typically
@@ -11,6 +13,11 @@
 //! is also responsible for registering any per-name builtin shims that
 //! re-enter the binary as an external process, so shell redirections, pipes,
 //! and process-group state are honored by uutils transparently.
+//!
+//! A host can instead run the commands by name through
+//! [`run_invoked_command`] and [`CommandDir`]: links named after the commands
+//! that point at the host binary, on `PATH`, so that programs other than the
+//! shell (`xargs`, `find -exec`, scripts) find them too.
 //!
 //! ## Relationship to `uucore::bin!`
 //!
@@ -34,6 +41,16 @@
 
 use std::collections::HashMap;
 use std::ffi::OsString;
+
+#[cfg(any(feature = "findutils.find", feature = "findutils.xargs"))]
+mod findutils;
+#[cfg(feature = "grep.grep")]
+mod grep;
+mod multicall;
+#[cfg(feature = "sed.sed")]
+mod sed;
+
+pub use multicall::{CommandDir, run_invoked_command};
 
 /// First half of the `uucore::bin!` body: install SIGPIPE handling and
 /// initialize the thread-local Fluent localizer. Without this, `translate!`
@@ -202,6 +219,21 @@ pub fn bundled_commands() -> HashMap<String, fn(Vec<OsString>) -> i32> {
     register!(m, "coreutils.wc", "wc", uu_wc);
     register!(m, "coreutils.whoami", "whoami", uu_whoami);
     register!(m, "coreutils.yes", "yes", uu_yes);
+
+    #[cfg(feature = "findutils.find")]
+    m.insert(
+        "find".to_string(),
+        findutils::find as fn(Vec<OsString>) -> i32,
+    );
+    #[cfg(feature = "findutils.xargs")]
+    m.insert(
+        "xargs".to_string(),
+        findutils::xargs as fn(Vec<OsString>) -> i32,
+    );
+    #[cfg(feature = "sed.sed")]
+    m.insert("sed".to_string(), sed::sed as fn(Vec<OsString>) -> i32);
+    #[cfg(feature = "grep.grep")]
+    m.insert("grep".to_string(), grep::grep as fn(Vec<OsString>) -> i32);
 
     m
 }

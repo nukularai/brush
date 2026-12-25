@@ -1,6 +1,6 @@
 [package]
 name = "brush-coreutils-builtins"
-description = "Optional coreutils builtins for brush-shell (powered by uutils/coreutils)"
+description = "Optional coreutils builtins for brush-shell (powered by uutils coreutils, findutils, sed and grep)"
 version = "0.2.0"
 categories.workspace = true
 edition.workspace = true
@@ -187,6 +187,13 @@ default = []
 'coreutils.whoami' = ["dep:uu_whoami"]
 'coreutils.yes' = ["dep:uu_yes"]
 
+# Utilities from the other uutils projects. Like the coreutils above they are
+# off by default and registered under their usual names.
+'findutils.find' = ["dep:findutils"]
+'findutils.xargs' = ["dep:findutils"]
+'sed.sed' = ["dep:sed"]
+'grep.grep' = ["dep:uu_grep", "dep:uucore_grep"]
+
 [lints]
 workspace = true
 
@@ -277,3 +284,29 @@ uu_vdir = { version = "0.12.0", optional = true }
 uu_wc = { version = "0.12.0", optional = true }
 uu_whoami = { version = "0.12.0", optional = true }
 uu_yes = { version = "0.12.0", optional = true }
+
+findutils = { version = "0.11.0", optional = true }
+sed = { version = "0.3.0", optional = true }
+uu_grep = { version = "0.2.0", optional = true }
+# uu_grep is built on an older uucore; its localizer is set up through this one.
+uucore_grep = { package = "uucore", version = "0.10.0", optional = true, default-features = false }
+
+[dev-dependencies]
+tempfile = "3.27.0"
+
+# Runs the bundled commands through links to the test binary itself, so it
+# needs its own `main`.
+[[test]]
+name = "commands"
+path = "tests/commands/main.rs"
+harness = false
+required-features = [
+    "coreutils.cat",
+    "coreutils.ls",
+    "coreutils.rm",
+    "coreutils.wc",
+    "findutils.find",
+    "findutils.xargs",
+    "grep.grep",
+    "sed.sed",
+]
