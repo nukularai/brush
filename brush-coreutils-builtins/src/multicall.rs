@@ -8,7 +8,7 @@
 //! `xargs grep`, `find -exec sed`, `env sort`, scripts.
 
 use std::ffi::{OsStr, OsString};
-use std::hash::{DefaultHasher, Hash as _, Hasher as _};
+use std::hash::{DefaultHasher, Hasher as _};
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -60,29 +60,33 @@ pub struct CommandDir {
 impl CommandDir {
     /// Creates or reuses the links for the running executable below `parent`.
     ///
-    /// Each version of an executable gets its own subdirectory, named after the
-    /// executable and its size and modification time, so a replaced binary
-    /// never runs through links to its predecessor. Earlier versions of the
-    /// same executable are removed on a best-effort basis; other executables
-    /// may share `parent`.
+    /// Each executable gets its own subdirectory, named after the executable,
+    /// its path and its version (size and modification time), so a replaced
+    /// binary never runs through links to its predecessor. Earlier versions of
+    /// the same executable at the same path are removed on a best-effort basis,
+    /// together with staging leftovers of interrupted runs; other executables,
+    /// including other installs of the same program, may share `parent`.
     ///
     /// # Errors
     ///
     /// Returns an error when the running executable cannot be found or the
     /// links cannot be created.
     pub fn prepare(parent: &Path) -> io::Result<Self> {
-        let exe = std::env::current_exe()?;
+        Self::prepare_for(&std::env::current_exe()?, parent)
+    }
+
+    fn prepare_for(exe: &Path, parent: &Path) -> io::Result<Self> {
         let stem = exe
             .file_stem()
             .and_then(OsStr::to_str)
-            .ok_or_else(|| io::Error::other("the executable has no file name"))?
-            .to_owned();
-        let name = format!("{stem}-{:016x}", identity(&exe)?);
+            .ok_or_else(|| io::Error::other("the executable has no file name"))?;
+        let install = format!("{stem}-{:016x}-", digest(exe));
+        let name = format!("{install}{:016x}", version(exe)?);
         let path = parent.join(&name);
         if !path.is_dir() {
             std::fs::create_dir_all(parent)?;
             let staging = parent.join(format!(".{name}.{}", std::process::id()));
-            let created = link_all(&exe, &staging).and_then(|()| std::fs::rename(&staging, &path));
+            let created = link_all(exe, &staging).and_then(|()| rename(&staging, &path));
             if let Err(error) = created {
                 let _ = std::fs::remove_dir_all(&staging);
                 // Another process of the same executable may have won the race.
@@ -91,7 +95,7 @@ impl CommandDir {
                 }
             }
         }
-        remove_earlier_versions(parent, &stem, &name);
+        remove_leftovers(parent, &install, &name);
         Ok(Self { path })
     }
 
@@ -101,16 +105,34 @@ impl CommandDir {
     }
 }
 
-fn identity(exe: &Path) -> io::Result<u64> {
-    let meta = std::fs::metadata(exe)?;
+fn digest(value: impl std::hash::Hash) -> u64 {
     let mut hasher = DefaultHasher::new();
-    exe.hash(&mut hasher);
-    meta.len().hash(&mut hasher);
-    meta.modified()?
+    value.hash(&mut hasher);
+    hasher.finish()
+}
+
+fn version(exe: &Path) -> io::Result<u64> {
+    let meta = std::fs::metadata(exe)?;
+    let modified = meta
+        .modified()?
         .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .hash(&mut hasher);
-    Ok(hasher.finish())
+        .unwrap_or_default();
+    Ok(digest((meta.len(), modified)))
+}
+
+/// Renames `from` to `to`, retrying for a moment: on Windows a virus scanner
+/// often holds a freshly written executable open, which fails the rename.
+fn rename(from: &Path, to: &Path) -> io::Result<()> {
+    let mut attempts = 0;
+    loop {
+        match std::fs::rename(from, to) {
+            Err(_) if attempts < 20 && !to.is_dir() => {
+                attempts += 1;
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+            result => return result,
+        }
+    }
 }
 
 fn link_all(exe: &Path, dir: &Path) -> io::Result<()> {
@@ -118,6 +140,9 @@ fn link_all(exe: &Path, dir: &Path) -> io::Result<()> {
         std::fs::remove_dir_all(dir)?;
     }
     std::fs::create_dir(dir)?;
+    // brush-core reads this marker: it leaves the script and pattern
+    // arguments of these commands as written on Windows.
+    std::fs::write(dir.join(".brush-commands"), b"")?;
     let mut target = exe.to_path_buf();
     let mut names: Vec<_> = bundled_commands().into_keys().collect();
     names.sort_unstable();
@@ -151,21 +176,24 @@ fn link_one(_target: &Path, _link: &Path) -> io::Result<()> {
     Err(io::ErrorKind::Unsupported.into())
 }
 
-fn remove_earlier_versions(parent: &Path, stem: &str, current: &str) {
+/// Removes the earlier versions of this install (`install` is
+/// `<stem>-<path digest>-`) and the staging folders interrupted runs left.
+fn remove_leftovers(parent: &Path, install: &str, current: &str) {
     let Ok(entries) = std::fs::read_dir(parent) else {
         return;
     };
-    let ours = format!("{stem}-");
     for entry in entries.flatten() {
         let name = entry.file_name();
         let Some(name) = name.to_str() else {
             continue;
         };
-        let Some(version) = name.strip_prefix(&ours) else {
-            continue;
-        };
-        // A digest is 16 hex digits; longer names belong to other executables.
-        if name != current && version.len() == 16 {
+        let earlier = name
+            .strip_prefix(install)
+            .is_some_and(|version| version.len() == 16 && name != current);
+        let staging = name
+            .strip_prefix('.')
+            .is_some_and(|rest| rest.starts_with(install));
+        if earlier || staging {
             let _ = std::fs::remove_dir_all(entry.path());
         }
     }
@@ -194,5 +222,52 @@ mod tests {
                 Some("grep.exe")
             );
         }
+    }
+
+    #[test]
+    fn two_installs_share_a_folder_and_keep_their_links() {
+        let found = two_installs().unwrap_or_else(|error| vec![error.to_string()]);
+        assert_eq!(found, Vec::<String>::new());
+    }
+
+    /// Installs two executables with one name in one folder, upgrades one and
+    /// returns what went wrong.
+    fn two_installs() -> Result<Vec<String>, Box<dyn std::error::Error>> {
+        let root = tempfile::tempdir()?;
+        let installed = root.path().join("installed").join("host.exe");
+        let built = root.path().join("built").join("host.exe");
+        for exe in [&installed, &built] {
+            std::fs::create_dir_all(exe.parent().ok_or("no parent")?)?;
+            std::fs::write(exe, b"v1")?;
+        }
+        let parent = root.path().join("commands");
+        let first = CommandDir::prepare_for(&installed, &parent)?;
+        let other = CommandDir::prepare_for(&built, &parent)?;
+        let mut wrong = Vec::new();
+        if !first.path().is_dir() || first.path() == other.path() {
+            wrong.push("the second install removed or reused the first".to_owned());
+        }
+        let name = other
+            .path()
+            .file_name()
+            .and_then(OsStr::to_str)
+            .ok_or("name")?;
+        let interrupted = parent.join(format!(".{name}.4242"));
+        std::fs::create_dir(&interrupted)?;
+        std::fs::write(&built, b"version two")?;
+        let upgraded = CommandDir::prepare_for(&built, &parent)?;
+        if upgraded.path() == other.path() || !upgraded.path().is_dir() {
+            wrong.push("the upgrade got no folder of its own".to_owned());
+        }
+        if other.path().exists() {
+            wrong.push("the earlier version of this install stays".to_owned());
+        }
+        if interrupted.exists() {
+            wrong.push("a staging leftover stays".to_owned());
+        }
+        if !first.path().is_dir() {
+            wrong.push("the upgrade removed the other install".to_owned());
+        }
+        Ok(wrong)
     }
 }
