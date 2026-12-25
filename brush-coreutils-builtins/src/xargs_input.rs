@@ -10,13 +10,20 @@ use std::ffi::{OsStr, OsString};
 use std::io::{self, Read as _, Write as _};
 use std::process::{Command, Stdio};
 
-/// Set for the child, whose input is already escaped.
-const ESCAPED: &str = "BRUSH_XARGS_INPUT_ESCAPED";
+/// First argument of the child, whose input is already escaped. An argument,
+/// not an environment variable: the commands `xargs` runs must not inherit it,
+/// or a nested `xargs` would skip the escaping.
+const ESCAPED: &str = "--brush-escaped-input";
 
 /// Runs `xargs` with escaped input in a child process, or returns `None`
-/// when this process is that child or reads its input verbatim.
-pub(crate) fn run_escaped(args: &[OsString]) -> Option<i32> {
-    if std::env::var_os(ESCAPED).is_some() || reads_verbatim(args) {
+/// when this process is that child (dropping the marker from `args`) or
+/// reads its input verbatim.
+pub(crate) fn run_escaped(args: &mut Vec<OsString>) -> Option<i32> {
+    if args.get(1).is_some_and(|arg| arg == ESCAPED) {
+        args.remove(1);
+        return None;
+    }
+    if reads_verbatim(args) {
         return None;
     }
     Some(match spawn(args) {
@@ -30,12 +37,15 @@ pub(crate) fn run_escaped(args: &[OsString]) -> Option<i32> {
 
 fn spawn(args: &[OsString]) -> io::Result<i32> {
     let mut child = Command::new(std::env::current_exe()?)
+        .arg(ESCAPED)
         .args(args.iter().skip(1))
-        .env(ESCAPED, "1")
         .stdin(Stdio::piped())
         .spawn()?;
     let mut input = child.stdin.take().ok_or(io::ErrorKind::BrokenPipe)?;
-    let feed = std::thread::spawn(move || -> io::Result<()> {
+    // Never joined: a child that stops reading early (`-E`, an error) can leave
+    // the feeder waiting on input that never comes, as after `tail -f`. The
+    // process exits with the child's status anyway.
+    std::thread::spawn(move || -> io::Result<()> {
         let mut stdin = io::stdin();
         let mut escaper = Escaper::default();
         let mut buf = [0u8; 16 * 1024];
@@ -51,9 +61,6 @@ fn spawn(args: &[OsString]) -> io::Result<i32> {
         }
     });
     let status = child.wait()?;
-    // A child that stops reading early (`-E`, an error) leaves the feeder on a
-    // closed pipe; its error does not change the exit status.
-    let _ = feed.join();
     Ok(status.code().unwrap_or(1))
 }
 
