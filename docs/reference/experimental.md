@@ -54,6 +54,20 @@ executables of the same name on `PATH` when invoked unqualified. As with
 any builtin, you can bypass the in-process implementation with
 `command <name>` or by giving an explicit path.
 
+The crate also bundles `find` and `xargs` from
+[uutils/findutils](https://github.com/uutils/findutils), `sed` from
+[uutils/sed](https://github.com/uutils/sed) and `grep` from
+[uutils/grep](https://github.com/uutils/grep), behind the features
+`findutils.find`, `findutils.xargs`, `sed.sed` and `grep.grep`. They are not
+part of `coreutils.all`.
+
+A program that embeds brush can also offer the bundled utilities to every
+process, not only to the shell: `brush_coreutils_builtins::CommandDir`
+creates a directory of links named after the utilities that point at the
+program, and `run_invoked_command`, called first in `main`, runs the utility
+a link was started as. With that directory on `PATH`, `xargs grep` and
+`find -exec sed` find the bundled utilities too.
+
 ### `experimental-builtins`
 
 Pulls in the [`brush-experimental-builtins`](../../brush-experimental-builtins)

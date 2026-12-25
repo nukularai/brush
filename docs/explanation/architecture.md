@@ -14,7 +14,7 @@ the answer should follow from here. If it doesn't, this document needs updating.
 | `brush-winnow-args-adapter` | yes | The same, for builtins whose arguments are parsed with [winnow-args](https://github.com/lu-zero/winnow-args). |
 | `brush-builtins` | yes | The standard builtins, registered on a `Shell` through `brush-core`'s public API. |
 | `brush-experimental-builtins` | yes | Builtins not ready to be standard. |
-| `brush-coreutils-builtins` | yes | Optional builtins wrapping [uutils/coreutils](https://github.com/uutils/coreutils); doesn't depend on the other crates. |
+| `brush-coreutils-builtins` | yes | Optional builtins wrapping [uutils/coreutils](https://github.com/uutils/coreutils), findutils, sed and grep, and the links that run them by name; doesn't depend on the other crates. |
 | `brush-interactive` | yes | The interactive front end: reads input, edits the line (with reedline or a basic line reader), and presents prompts, completions, suggestions, and highlighting. |
 | `brush-shell` | yes | The `brush` binary: its command line, and the wiring of the crates above into a shell. |
 | `brush` | yes | A thin wrapper binary around `brush-shell`. |
